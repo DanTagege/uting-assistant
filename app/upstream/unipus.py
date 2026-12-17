@@ -58,6 +58,35 @@ SSO_AES_KEY = bytes.fromhex("8AD70B641C024C7ADA2ECD082EC0334F")
 SSO_AES_IV = bytes.fromhex("0102030405060708090A0B0C0D0E0F10")
 
 OK_CODES = {0, 1, 200}
+
+SIGN_SECRET = "E7X9FT2BAVK8"
+CLIENT_BUILD = "5d6965cec@2026-12-16T01:59:25.753Z"
+
+
+def _open_id_from_jwt(jwt: str) -> str:
+    try:
+        payload = jwt.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload))
+        return str(data.get("openId") or "")
+    except Exception:
+        return ""
+
+
+def _sign_headers(jwt: str, token: str, task_id: str) -> dict[str, str]:
+    oid = _open_id_from_jwt(jwt)
+    ts = str(int(time.time() * 1000))
+    sig = hashlib.md5(f"{token}{oid}{task_id}{ts}{SIGN_SECRET}".encode("utf-8")).hexdigest()
+    hdrs = {
+        "x-sign-ts": ts,
+        "x-sign": sig,
+        "x-client-build": CLIENT_BUILD,
+        "sourceId": "116",
+    }
+    if oid:
+        hdrs["openId"] = oid
+        hdrs["u-openid"] = oid
+    return hdrs
 CODE_MULTI_DEVICE = 4021
 CODE_ALREADY_SUBMITTED = 4013
 CODE_COVERAGE_MISMATCH = 4295
@@ -568,8 +597,9 @@ class UnipusUpstream(Upstream):
         ans_version = int(ctx.meta.get("ans", {}).get(task_id, 1) or 1)
         body = {"taskId": task_id, "ansVersion": ans_version, "token": token,
                 "duration": max(0, int(duration)), "userData": user_data}
+        hdrs = {**self._headers(ctx), **_sign_headers(ctx.jwt, token, task_id)}
         resp = await self._request("POST", f"{settings.adaptive_origin}{P_SAVE_SNAPSHOT}",
-                                   headers=self._headers(ctx), body=body)
+                                   headers=hdrs, body=body)
         self._check(resp, "saveSnapshot")
         return {"ok": True, "saved": len(user_data)}
 
@@ -585,8 +615,9 @@ class UnipusUpstream(Upstream):
                 "duration": max(1, duration), "userData": user_data}
         if not runtime.get_real_submit():
             raise UpstreamError("dry_run", "当前是预演模式（未开启真实提交）")
+        hdrs = {**self._headers(ctx), **_sign_headers(ctx.jwt, token, task_id)}
         resp = await self._request("POST", f"{settings.adaptive_origin}{P_SUBMIT_ANSWER}",
-                                   headers=self._headers(ctx), body=body)
+                                   headers=hdrs, body=body)
         self._check(resp, "submitAnswer")
         return {"ok": True, "instances": len(user_data)}
 
@@ -630,8 +661,9 @@ class UnipusUpstream(Upstream):
             return SubmitResult(score=None, graded=0, total=len(user_data),
                                 raw={"dryRun": True, "payload": body})
 
+        hdrs = {**self._headers(ctx), **_sign_headers(ctx.jwt, token, task_id)}
         resp = await self._request("POST", f"{settings.adaptive_origin}{P_SUBMIT_ANSWER}",
-                                   headers=self._headers(ctx), body=body)
+                                   headers=hdrs, body=body)
         self._check(resp, "submitAnswer")
         if log:
             await log(f"INFO submitted instances={len(user_data)}")
