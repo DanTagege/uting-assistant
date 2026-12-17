@@ -14,6 +14,38 @@ from typing import Any
 
 import httpx
 
+import base64
+import hashlib
+
+SIGN_SECRET = "E7X9FT2BAVK8"
+CLIENT_BUILD = "5d6965cec@2026-12-16T01:59:25.753Z"
+
+
+def open_id_from_jwt(jwt: str) -> str:
+    try:
+        payload = jwt.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload))
+        return str(data.get("openId") or "")
+    except Exception:
+        return ""
+
+
+def sign_headers(jwt: str, token: str, task_id: str) -> dict[str, str]:
+    oid = open_id_from_jwt(jwt)
+    ts = str(int(time.time() * 1000))
+    raw = f"{token}{oid}{task_id}{ts}{SIGN_SECRET}"
+    sig = hashlib.md5(raw.encode("utf-8")).hexdigest()
+    hdrs = {
+        "x-sign-ts": ts,
+        "x-sign": sig,
+        "x-client-build": CLIENT_BUILD,
+    }
+    if oid:
+        hdrs["openId"] = oid
+        hdrs["u-openid"] = oid
+    return hdrs
+
 SSO = "https://sso.unipus.cn"
 SSO_LOGIN = "/sso/0.1/sso/cip/login"
 SSO_REFRESH = "/sso/4.0/sso/refresh_jwt"
@@ -329,9 +361,9 @@ class Client:
         await self.ensure_token()
         body = {"taskId": task_id, "ansVersion": ans_version, "token": token,
                 "duration": max(1, duration), "userData": user_data}
-        data = await self._req("POST", f"{ADAPTIVE}{P_SUBMIT}", headers={**self._auth(),
-                                                                        "content-type": "application/json"},
-                               body=body)
+        hdrs = {**self._auth(), **sign_headers(self.jwt, token, task_id),
+                "content-type": "application/json"}
+        data = await self._req("POST", f"{ADAPTIVE}{P_SUBMIT}", headers=hdrs, body=body)
         return self._check_biz(data, "交卷")
 
     async def graded(self, task_id: str, ans_version: int) -> list[dict[str, Any]]:
